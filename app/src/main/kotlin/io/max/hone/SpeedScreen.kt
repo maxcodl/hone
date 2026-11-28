@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -164,9 +165,12 @@ fun SpeedScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit, top: andr
         item(key = "tiles") {
             Row(Modifier.height(androidx.compose.foundation.layout.IntrinsicSize.Min).enter(1), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Tile(Modifier.weight(1f).fillMaxHeight(), Sym.Memory, MaterialShapes.Cookie9Sided, "Free memory", "Close background apps", busy == "ram", busy == null, extra = {
-                    androidx.compose.material3.TextButton(onClick = { showKeep = true }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
-                        Text("Keep warm: ${hone.keepWarm.size + hone.alwaysKept().size} apps", style = MaterialTheme.typography.labelLarge)
-                    }
+                    // Plain text, not a TextButton: the button's pill shape clipped the first letter of each wrapped line.
+                    Text(
+                        "Keep warm: ${hone.keepWarm.size + hone.alwaysKept().size} apps",
+                        Modifier.clickable { showKeep = true }.padding(vertical = 8.dp),
+                        style = MaterialTheme.typography.labelLarge, color = cs.primary,
+                    )
                 }) {
                     job("ram") { hone.freeRam().also { HoneWidget.refresh(context) }.let { "Closed ${if (it.apps > 0) "${it.apps} apps, " else ""}freed ${bytes(it.freed)}, ${bytes(it.available)} now free" } }
                 }

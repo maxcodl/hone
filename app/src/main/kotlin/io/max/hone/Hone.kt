@@ -235,10 +235,7 @@ class Hone(private val context: Context) {
     /** Runs the engine: as the shell user through Shizuku, or as Hone itself when there is no Shizuku. */
     suspend fun raw(vararg args: String): String = withContext(Dispatchers.IO) {
         try {
-            if (full) shell().exec(arrayOf(engine, *args))
-            else ProcessBuilder(engine, *args).redirectError(java.io.File("/dev/null")).start().let { p ->
-                p.inputStream.bufferedReader().readText().also { p.waitFor() }
-            }
+            if (full) shell().exec(arrayOf(engine, *args)) else runLocalEngine(context, *args)
         } catch (e: Exception) {
             Log.w(TAG, "engine ${args.firstOrNull()} failed", e)
             throw e

@@ -98,7 +98,7 @@ fn alerts(dir: &str, samples: &[Sample], now: &Sample) -> Vec<Value> {
         let r: Vec<&Sample> = recent(300).filter(|s| s.plugged > 0 && s.status == 2).collect();
         r.len() >= 3 && now.level < 90.0 && (r.iter().map(|s| charge_ma(s)).sum::<i64>() / r.len() as i64) < num("slowCharge", 500.0) as i64
     };
-    let drain = drain_per_hour(&recent(3600).filter(|s| s.plugged == 0 && !s.screen).copied().collect::<Vec<_>>());
+    let drain = drain_per_hour(screen_off_run(samples, now.ts));
 
     let checks: Vec<(&str, bool, String, String)> = vec![
         ("chargeLimit", plugged && now.level >= num("chargeLimit", 80.0),
@@ -108,7 +108,7 @@ fn alerts(dir: &str, samples: &[Sample], now: &Sample) -> Vec<Value> {
         ("low", !plugged && now.level <= num("low", 20.0),
             format!("Battery at {:.0}%", now.level), "Plug in soon.".into()),
         ("fastDrain", !plugged && !now.screen && drain.map(|d| d >= num("fastDrain", 8.0)).unwrap_or(false),
-            "Draining fast with the screen off".into(), format!("{:.1}% an hour. Something is awake in the background.", drain.unwrap_or(0.0))),
+            "Draining fast with the screen off".into(), format!("{:.1}% an hour.", drain.unwrap_or(0.0))),
         ("hot", now.celsius >= num("hot", 40.0),
             format!("Battery at {:.0} °C", now.celsius), "Let the phone cool down; heat wears the battery.".into()),
     ];
@@ -122,6 +122,16 @@ fn alerts(dir: &str, samples: &[Sample], now: &Sample) -> Vec<Value> {
     }
     let _ = fs::write(&state_path, serde_json::to_string(&state).unwrap_or_default());
     out
+}
+
+/// The latest unbroken run of unplugged, screen-off samples within the last hour. Screen-on time in
+/// between must not count: the battery used while the phone was in use is not background drain.
+fn screen_off_run(samples: &[Sample], now: u64) -> &[Sample] {
+    let start = samples
+        .iter()
+        .rposition(|s| s.plugged > 0 || s.screen || s.ts + 3600 < now)
+        .map_or(0, |i| i + 1);
+    &samples[start..]
 }
 
 /// Percent per hour lost over a run of unplugged samples; none if it spans under 20 minutes.
@@ -250,6 +260,28 @@ mod tests {
     fn drain_needs_twenty_minutes_and_measures_per_hour() {
         assert_eq!(drain_per_hour(&[s(0, 50.0, 0, 0, false), s(600, 49.0, 0, 0, false)]), None);
         assert_eq!(drain_per_hour(&[s(0, 50.0, 0, 0, false), s(3600, 45.0, 0, 0, false)]), Some(5.0));
+    }
+
+    #[test]
+    fn screen_on_use_between_screen_off_runs_is_not_background_drain() {
+        // Off at 50%, used for 20 minutes down to 44%, off again: only the last run counts.
+        let samples = [
+            s(0, 50.0, 0, 0, false),
+            s(300, 50.0, 0, 0, true),
+            s(1500, 44.0, 0, 0, true),
+            s(1560, 44.0, 0, 0, false),
+            s(2700, 44.0, 0, 0, false),
+        ];
+        let run = screen_off_run(&samples, 2700);
+        assert_eq!(run.iter().map(|s| s.ts).collect::<Vec<_>>(), vec![1560, 2700]);
+        assert_eq!(drain_per_hour(run), None);
+    }
+
+    #[test]
+    fn screen_off_run_stops_at_charging_and_at_an_hour() {
+        let samples = [s(0, 60.0, 0, 0, false), s(100, 60.0, 2, 900, false), s(200, 59.0, 0, 0, false), s(4000, 55.0, 0, 0, false)];
+        assert_eq!(screen_off_run(&samples, 4000).iter().map(|s| s.ts).collect::<Vec<_>>(), vec![4000]);
+        assert_eq!(screen_off_run(&samples, 3700).iter().map(|s| s.ts).collect::<Vec<_>>(), vec![200, 4000]);
     }
 
     #[test]
