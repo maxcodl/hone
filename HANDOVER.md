@@ -1,10 +1,10 @@
 # Handover
 
-State on 20 Nov 2026.
+State on 29 Nov 2026.
 
 ## Where things are
 
-- Version 0.1.0, release builds signed with the odo key (path in `local.properties` through `signing.file`).
+- Release builds signed with the odo key (path in `local.properties` through `signing.file`). CI releases pass `-PversionName` / `-PversionCode` (next patch after the last `v*` tag, commit count). Local builds use the same commit count and `git describe` as the name (e.g. `0.1.3-7-g24d4750`), so they install over CI builds without a downgrade error.
 - Five tabs: Health, Battery, Storage (Clean / Files / Apps sections), Apps (Speed / Apps switch; Apps has Debloat / Installed / Privacy / Startup), Network.
 - Default look is Dot. Calm and Expressive remain in the palette sheet.
 - `graphify-out/` holds a code graph (`GRAPH_REPORT.md`, `graph.html`); ignored by git. Rebuild with `/graphify . --update`.
@@ -38,6 +38,13 @@ State on 20 Nov 2026.
 
 - **Settings page** (`Settings.kt`): one gear button replaces the Look and About buttons. Full page with Look, Alerts, Shizuku status and About (update check). Back closes it.
 - **New app online** (`NetWatch.kt`): opt-in; JobScheduler every 15 min diffs per-UID records (`NetworkStatsManager`) against the UIDs seen so far and notifies with the app icon and Wi-Fi / mobile. Turning on seeds every UID already in the records. Records come in 2 h blocks and are saved late, so alerts can lag an hour or two.
+
+## Added 29 Nov (built, engine tests pass, checked on the phone)
+
+- **Fast drain alert names the apps:** at screen-off `MonitorService` saves `drain` output to `files/drain_off.json` (Shizuku and the alert on); screen-on deletes it. When the alert fires, `drain-diff` compares it with a fresh reading and the notification lists the top three apps since screen-off. Screen-off drain is measured over one unbroken screen-off run.
+- **Keep warm** label on the Free memory tile no longer clips; Hone has no Restrict button in the battery list.
+- **Monitoring after an update:** `BootReceiver` also handles `MY_PACKAGE_REPLACED`, so an app update restarts `MonitorService` (before, it stayed off until a reboot or a switch flip). Network blocks are cleared only on boot.
+- Release builds are not debuggable, so `run-as` fails on them. To read `files/` on the phone, build once with `isDebuggable = true` in the release block (do not commit it).
 
 ## Known gaps
 
