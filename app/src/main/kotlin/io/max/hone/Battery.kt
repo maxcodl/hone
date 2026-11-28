@@ -128,7 +128,8 @@ class MonitorService : Service() {
     private var lastPlugged = -1
 
     private val receiver = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) = log(false)
+        // Screen changes bound the screen-off runs the drain alert measures, so they are always logged.
+        override fun onReceive(c: Context, i: Intent) = log(i.action != Intent.ACTION_BATTERY_CHANGED)
     }
 
     override fun onCreate() {
