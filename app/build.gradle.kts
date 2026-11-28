@@ -54,8 +54,10 @@ android {
         applicationId = "io.max.hone"
         minSdk = 26
         targetSdk = 37
-        // CI passes -PversionName / -PversionCode on every release build; local builds keep these defaults.
-        versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 1
+        // CI passes -PversionName / -PversionCode on every release build. Local builds count commits the way CI does,
+        // so they install over a CI build instead of being refused as a downgrade.
+        versionCode = (findProperty("versionCode") as String?)?.toInt()
+            ?: providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }.standardOutput.asText.get().trim().toInt()
         versionName = (findProperty("versionName") as String?) ?: "0.1.0"
         ndk { abiFilters += "arm64-v8a" }
     }
