@@ -153,6 +153,7 @@ fn parse_alarm_wakeups(text: &str) -> HashMap<String, u64> {
 }
 
 /// Battery use, awake time and wake-ups per app, since the last full charge (alarms: since restart).
+/// Every app is listed, Hone too, so two readings can be compared exactly; the app filters for display.
 pub fn drain() -> Value {
     let stats = std::thread::spawn(|| run("dumpsys", &["batterystats", "--charged"]));
     let alarms = std::thread::spawn(|| run("dumpsys", &["alarm"]));
@@ -178,13 +179,36 @@ pub fn drain() -> Value {
     }
     let mut list: Vec<Value> = apps
         .into_iter()
-        .filter(|(p, (m, a, w))| p != HONE && (*m >= 0.5 || *a >= 60_000 || *w >= 10))
         .map(|(p, (m, a, w))| {
             json!({ "pkg": p, "mah": (m * 10.0).round() / 10.0, "pct": if total > 0.0 { (m / total * 1000.0).round() / 10.0 } else { 0.0 }, "awakeMs": a, "wakeups": w })
         })
         .collect();
     list.sort_by(|a, b| b["mah"].as_f64().unwrap_or(0.0).total_cmp(&a["mah"].as_f64().unwrap_or(0.0)));
     json!({ "apps": list, "totalMah": total, "measured": !power.is_empty() })
+}
+
+/// What each app used between two `drain` readings: the apps that grew, most battery first (awake
+/// time when the phone does not estimate per app). Counters that went down mean the records were
+/// reset by a full charge, so those apps are left out rather than guessed.
+pub fn drain_diff(before: &Value, after: &Value) -> Value {
+    let key = |a: &Value| (a["mah"].as_f64().unwrap_or(0.0), a["awakeMs"].as_u64().unwrap_or(0), a["wakeups"].as_u64().unwrap_or(0));
+    let old: HashMap<&str, (f64, u64, u64)> =
+        before["apps"].as_array().into_iter().flatten().filter_map(|a| Some((a["pkg"].as_str()?, key(a)))).collect();
+    let mut grew: Vec<(String, f64, u64, u64)> = vec![];
+    for a in after["apps"].as_array().into_iter().flatten() {
+        let Some(pkg) = a["pkg"].as_str() else { continue };
+        let (m, w, n) = key(a);
+        let (m0, w0, n0) = old.get(pkg).copied().unwrap_or_default();
+        if m < m0 || w < w0 || n < n0 {
+            continue;
+        }
+        let (dm, dw, dn) = (m - m0, w - w0, n - n0);
+        if dm >= 0.5 || dw >= 60_000 || dn >= 5 {
+            grew.push((pkg.to_string(), (dm * 10.0).round() / 10.0, dw, dn));
+        }
+    }
+    grew.sort_by(|a, b| b.1.total_cmp(&a.1).then(b.2.cmp(&a.2)).then(b.3.cmp(&a.3)));
+    json!({ "apps": grew.iter().map(|(p, m, w, n)| json!({ "pkg": p, "mah": m, "awakeMs": w, "wakeups": n })).collect::<Vec<_>>() })
 }
 
 // ---- privacy ----
@@ -474,6 +498,25 @@ fn cpu_score(threads: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drain_diff_keeps_what_grew_and_skips_reset_records() {
+        let before = json!({ "apps": [
+            { "pkg": "a.buds", "mah": 10.0, "awakeMs": 60_000, "wakeups": 3 },
+            { "pkg": "b.quiet", "mah": 5.0, "awakeMs": 0, "wakeups": 0 },
+            { "pkg": "c.reset", "mah": 50.0, "awakeMs": 900_000, "wakeups": 40 },
+        ]});
+        let after = json!({ "apps": [
+            { "pkg": "a.buds", "mah": 14.0, "awakeMs": 1_260_000, "wakeups": 3 },
+            { "pkg": "b.quiet", "mah": 5.2, "awakeMs": 0, "wakeups": 0 },
+            { "pkg": "c.reset", "mah": 2.0, "awakeMs": 1000, "wakeups": 1 },
+            { "pkg": "d.alarm", "mah": 0.0, "awakeMs": 0, "wakeups": 12 },
+        ]});
+        let d = drain_diff(&before, &after);
+        let apps = d["apps"].as_array().unwrap();
+        assert_eq!(apps.iter().map(|a| a["pkg"].as_str().unwrap()).collect::<Vec<_>>(), vec!["a.buds", "d.alarm"]);
+        assert_eq!((apps[0]["mah"].as_f64(), apps[0]["awakeMs"].as_u64()), (Some(4.0), Some(1_200_000)));
+    }
 
     #[test]
     fn spots_shell_refusal() {

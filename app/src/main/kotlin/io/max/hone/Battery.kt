@@ -128,8 +128,45 @@ class MonitorService : Service() {
     private var lastPlugged = -1
 
     private val receiver = object : BroadcastReceiver() {
-        // Screen changes bound the screen-off runs the drain alert measures, so they are always logged.
-        override fun onReceive(c: Context, i: Intent) = log(i.action != Intent.ACTION_BATTERY_CHANGED)
+        override fun onReceive(c: Context, i: Intent) {
+            // Screen changes bound the screen-off runs the drain alert measures, so they are always logged.
+            log(i.action != Intent.ACTION_BATTERY_CHANGED)
+            when (i.action) {
+                Intent.ACTION_SCREEN_OFF -> scope.launch { saveDrainBaseline() }
+                Intent.ACTION_SCREEN_ON -> baseline.delete()
+            }
+        }
+    }
+
+    private val baseline get() = File(filesDir, "drain_off.json")
+
+    /** Android's per-app records at screen-off, to compare against if the drain alert fires. Needs Shizuku. */
+    private suspend fun saveDrainBaseline() {
+        val hone = Hone.get(this)
+        if (!hone.full || !BatteryPrefs.alerts(this).fastDrain.on) return
+        runCatching { baseline.writeText(hone.raw("drain")) }.onFailure { baseline.delete() }
+    }
+
+    /** Which apps used the battery since the screen went off, as one line; why not, when it cannot be read. */
+    private suspend fun drainCulprits(): String {
+        val hone = Hone.get(this)
+        if (!hone.full) return "Turn on Shizuku to see which app."
+        if (!baseline.exists()) return "Open the Battery tab to see which app."
+        val now = File(filesDir, "drain_now.json")
+        val diff = runCatching {
+            now.writeText(hone.raw("drain"))
+            json.decodeFromString<Drain>(runLocalEngine(this, "drain-diff", baseline.path, now.path))
+        }.getOrNull() ?: return "Could not read Android's battery records."
+        val top = diff.apps.take(3)
+        if (top.isEmpty()) return "No app stands out; the radio or the system itself may be awake."
+        return "Since the screen went off: " + top.joinToString(", ") { a ->
+            val what = listOfNotNull(
+                a.mah.takeIf { it >= 0.5 }?.let { "${fmt(it, 1)} mAh" },
+                a.awakeMs.takeIf { it >= 60_000 }?.let { "awake ${duration(it / 1000.0)}" },
+                a.wakeups.takeIf { it >= 5 }?.let { "$it wake-ups" },
+            ).joinToString(" ")
+            "${hone.label(a.pkg)} $what"
+        }
     }
 
     override fun onCreate() {
@@ -182,11 +219,13 @@ class MonitorService : Service() {
             val result = runCatching { json.decodeFromString<LogResult>(out) }.getOrNull() ?: return@launch
             val nm = getSystemService(NotificationManager::class.java)
             result.notify.forEach { a ->
+                val text = if (a.id == "fastDrain") "${a.text} ${drainCulprits()}" else a.text
                 nm.notify(
                     a.id.hashCode(),
                     Notification.Builder(this@MonitorService, ALERTS)
                         .setSmallIcon(R.drawable.ic_stat_hone)
-                        .setContentTitle(a.title).setContentText(a.text)
+                        .setContentTitle(a.title).setContentText(text)
+                        .setStyle(Notification.BigTextStyle().bigText(text))
                         .setContentIntent(openApp()).setAutoCancel(true)
                         .build(),
                 )

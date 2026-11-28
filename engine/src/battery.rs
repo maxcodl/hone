@@ -108,7 +108,7 @@ fn alerts(dir: &str, samples: &[Sample], now: &Sample) -> Vec<Value> {
         ("low", !plugged && now.level <= num("low", 20.0),
             format!("Battery at {:.0}%", now.level), "Plug in soon.".into()),
         ("fastDrain", !plugged && !now.screen && drain.map(|d| d >= num("fastDrain", 8.0)).unwrap_or(false),
-            "Draining fast with the screen off".into(), format!("{:.1}% an hour. Something is awake in the background.", drain.unwrap_or(0.0))),
+            "Draining fast with the screen off".into(), format!("{:.1}% an hour.", drain.unwrap_or(0.0))),
         ("hot", now.celsius >= num("hot", 40.0),
             format!("Battery at {:.0} °C", now.celsius), "Let the phone cool down; heat wears the battery.".into()),
     ];

@@ -27,6 +27,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
@@ -125,7 +126,7 @@ private fun DrainRow(hone: Hone, state: DrainState, a: DrainApp, detail: String,
         when {
             busy -> LoadingIndicator(Modifier.size(32.dp))
             restricted -> Pill("Restricted")
-            !hone.isSystem(a.pkg) -> OutlinedButton(onClick = { ask = true }, shapes = ButtonDefaults.shapes()) { Text("Restrict") }
+            !hone.isSystem(a.pkg) && a.pkg != LocalContext.current.packageName -> OutlinedButton(onClick = { ask = true }, shapes = ButtonDefaults.shapes()) { Text("Restrict") }
         }
     }
 }

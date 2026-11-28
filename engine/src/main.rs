@@ -55,6 +55,8 @@ fn main() {
         "trash-expire" => files::expire(arg(rest, 0)),
         "clear-cache" => clear_cache(rest),
         "drain" => system::drain(),
+        // Runs as Hone: compares two saved `drain` readings from Hone's own folder.
+        "drain-diff" => system::drain_diff(&read_json(arg(rest, 0)), &read_json(arg(rest, 1))),
         "privacy" => system::privacy(),
         "revoke" => system::revoke(rest),
         "autostart-off" => system::autostart(rest, false),
@@ -105,6 +107,10 @@ fn run(prog: &str, args: &[&str]) -> String {
         Ok(o) => format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string(),
         Err(e) => format!("{prog}: {e}"),
     }
+}
+
+fn read_json(path: &str) -> Value {
+    fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}))
 }
 
 fn output(text: String) -> Value {
