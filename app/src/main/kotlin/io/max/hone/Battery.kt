@@ -249,11 +249,13 @@ class MonitorService : Service() {
     }
 }
 
-/** Starts monitoring again after a restart, if it was on, and clears network blocks Android has dropped. */
+/** Starts monitoring again after a restart or an update, if it was on, and clears network blocks Android has dropped. */
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        if (i.action != Intent.ACTION_BOOT_COMPLETED) return
+        if (i.action != Intent.ACTION_BOOT_COMPLETED && i.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         if (BatteryPrefs.monitoring(c)) c.startForegroundService(Intent(c, MonitorService::class.java))
+        // An update stops the service but keeps network blocks; only a restart drops them.
+        if (i.action != Intent.ACTION_BOOT_COMPLETED) return
         // Android drops per-app network blocks on restart; forget them too so the list stays true.
         c.getSharedPreferences("net", Context.MODE_PRIVATE).edit().remove("blocked").apply()
     }
