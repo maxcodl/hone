@@ -58,7 +58,10 @@ android {
         // so they install over a CI build instead of being refused as a downgrade.
         versionCode = (findProperty("versionCode") as String?)?.toInt()
             ?: providers.exec { commandLine("git", "rev-list", "--count", "HEAD") }.standardOutput.asText.get().trim().toInt()
-        versionName = (findProperty("versionName") as String?) ?: "0.1.0"
+        // Local name is the latest tag plus commits since it, e.g. 0.1.3-7-g24d4750.
+        versionName = (findProperty("versionName") as String?)
+            ?: providers.exec { commandLine("git", "describe", "--tags", "--match", "v*"); isIgnoreExitValue = true }
+                .standardOutput.asText.get().trim().removePrefix("v").ifEmpty { "0.1.0" }
         ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {
