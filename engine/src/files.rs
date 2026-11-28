@@ -181,7 +181,7 @@ fn sample_hash(path: &Path, size: u64) -> Option<u64> {
 }
 
 fn group(id: &str, title: &str, detail: &str, mut files: Vec<&File>) -> Value {
-    files.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    files.sort_by_key(|f| std::cmp::Reverse(f.bytes));
     let bytes: u64 = files.iter().map(|f| f.bytes).sum();
     let count = files.len();
     json!({
@@ -222,10 +222,10 @@ pub fn scan(root: &str, installed: &HashSet<String>) -> Value {
     let mut categories: Vec<Value> = cats.iter().map(|(n, (b, c))| json!({ "name": n, "bytes": b, "count": c })).collect();
     categories.sort_by(|a, b| b["bytes"].as_u64().cmp(&a["bytes"].as_u64()));
     let mut top: Vec<(&PathBuf, &(u64, u64))> = folders.iter().collect();
-    top.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    top.sort_by_key(|t| std::cmp::Reverse(t.1 .0));
     let folders: Vec<Value> = top.iter().take(30).map(|(p, (b, c))| json!({ "path": p.to_string_lossy(), "bytes": b, "files": c })).collect();
     let mut largest: Vec<&File> = files.iter().collect();
-    largest.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    largest.sort_by_key(|f| std::cmp::Reverse(f.bytes));
     let largest: Vec<Value> = largest.iter().take(50).map(|f| file_json(f)).collect();
 
     // ---- cleanup groups ----

@@ -614,7 +614,7 @@ fn running_set() -> HashSet<String> {
 
 fn bg(rest: &[String], mode: &str) -> Value {
     let pkg = arg(rest, 0);
-    if pkg.is_empty() || pkg == "io.max.hone" || !pkg.contains('.') {
+    if pkg.is_empty() || pkg == system::HONE || !pkg.contains('.') {
         return json!({ "ok": false, "output": "not allowed" });
     }
     let out = run("cmd", &["appops", "set", pkg, "RUN_ANY_IN_BACKGROUND", mode]);
@@ -624,7 +624,7 @@ fn bg(rest: &[String], mode: &str) -> Value {
 /// One package-manager action on an app the user installed. Hone itself is never a target.
 fn app_action(rest: &[String], cmd: &[&str], ok_word: &str) -> Value {
     let pkg = arg(rest, 0);
-    if pkg.is_empty() || pkg == "io.max.hone" || !pkg.contains('.') {
+    if pkg.is_empty() || pkg == system::HONE || !pkg.contains('.') {
         return json!({ "ok": false, "output": "not allowed" });
     }
     let out = if cmd.is_empty() {
