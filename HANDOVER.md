@@ -46,6 +46,12 @@ State on 29 Nov 2026.
 - **Monitoring after an update:** `BootReceiver` also handles `MY_PACKAGE_REPLACED`, so an app update restarts `MonitorService` (before, it stayed off until a reboot or a switch flip). Network blocks are cleared only on boot.
 - Release builds are not debuggable, so `run-as` fails on them. To read `files/` on the phone, build once with `isDebuggable = true` in the release block (do not commit it).
 
+## Compile budget (29 Nov)
+
+- Overnight upkeep used to fully compile (`-m speed`) every basic app; on 29 Nov it wrote about 15 GB of compiled code and filled the phone. Recovered by recompiling those apps with `speed-profile`.
+- Now Optimise apps, the Quick Settings tile and overnight upkeep share `Hone.rebalance`: the engine's `compile-plan <budget> <keep> <most used…>` (tested `plan`) picks the most-used apps from two weeks of usage stats until their compiled code reaches 2 GB (`Hone.FULL_BUDGET`), and hands every other fully compiled app back to `speed-profile`. `compile` returns `bytes` of odex + vdex + art.
+- No full compile while storage is under 15% free (`Hone.lowSpace`), including single-app compiles from the list. The list's "Compile all" button is gone. Needs usage access; without it the run asks for it.
+
 ## Known gaps
 
 - Checked on the phone: drain (21 apps), wake-ups, privacy (49 apps, own apps first), startup switch (fallback, undone after), speed test, display chips (120.1 Hz and 0.85 text match), similar photos (135 found in about 90 s), `pm clear --cache-only` and `set-package-networking-enabled` both supported. Other OEM builds may still format dumpsys differently.

@@ -58,8 +58,6 @@ fun SpeedScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit, top: andr
     var busy by remember { mutableStateOf<String?>(null) }
     var askReboot by remember { mutableStateOf(false) }
     val compiling = remember { mutableStateListOf<String>() }
-    var batchTotal by remember { mutableStateOf(0) }
-    var batchDone by remember { mutableStateOf(0) }
     val cs = MaterialTheme.colorScheme
     val context = androidx.compose.ui.platform.LocalContext.current
     LaunchedEffect(Unit) { if (hone.full && hone.dexopt == null) hone.refreshDexopt() }
@@ -67,18 +65,18 @@ fun SpeedScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit, top: andr
     var showKeep by remember { mutableStateOf(false) }
     if (showKeep) KeepWarmSheet(hone) { showKeep = false }
     if (askOptimize) {
-        val count = hone.compilable().size
-        if (count == 0) androidx.compose.material3.AlertDialog(
-            onDismissRequest = { askOptimize = false },
-            title = { Text("Already optimised") },
-            text = { Text("Every app that can be compiled is. The ones still basic are debug builds or apps Android cannot compile; they are marked in the list below.") },
-            confirmButton = { androidx.compose.material3.TextButton(onClick = { askOptimize = false }) { Text("OK") } },
+        if (!hone.usageAllowed()) Confirm(
+            "Allow usage access?",
+            "Hone fully compiles only the apps you use most, so it needs Android's usage records to know which ones.",
+            "Open settings",
+            onConfirm = { hone.openUsageAccess() }, onDismiss = { askOptimize = false },
         ) else Confirm(
-            "Compile $count apps for speed?",
-            "Android normally compiles only the parts of apps you use, so these stay basic. This compiles each of them fully: " +
-                "faster to open, but it takes more storage, roughly 1 to 3 MB per app (${bytes(hone.disk().free)} free now). " +
-                "It runs one app at a time and you can stop it whenever you like.",
-            "Compile",
+            "Optimise apps?",
+            "Fully compiles the apps you use most, which makes them open faster but takes tens of MB each, up to " +
+                "${bytes(Hone.FULL_BUDGET)} in all. Other apps that were fully compiled go back to Android's normal compile, " +
+                "which covers only the parts you use and frees their space. Stops when storage is under 15% free " +
+                "(${bytes(hone.disk().free)} free now). You can stop it whenever you like.",
+            "Optimise",
             onConfirm = { hone.optimizeAll() }, onDismiss = { askOptimize = false },
         )
     }
@@ -130,9 +128,9 @@ fun SpeedScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit, top: andr
                             Text(
                                 when {
                                     d == null -> "Reading compile state, about 15 seconds"
-                                    hone.optimizing -> "Compiling ${hone.batchDone + 1} of ${hone.batchTotal}, ${(fast - hone.runStartFast).coerceAtLeast(0)} newly compiled"
-                                    hone.compilable().isEmpty() -> "$fast compiled for speed. The $basic basic ones are debug builds or cannot be compiled."
-                                    else -> "$fast apps compiled for speed, $basic still basic"
+                                    hone.optimizing && hone.batchTotal == 0 -> "Choosing your most-used apps"
+                                    hone.optimizing -> "Working on ${hone.batchDone + 1} of ${hone.batchTotal}"
+                                    else -> "$fast apps compiled for speed, $basic basic. Your most-used apps get a full compile; the rest stay small."
                                 },
                                 style = MaterialTheme.typography.bodyMedium, color = cs.onPrimaryContainer,
                             )
@@ -207,29 +205,6 @@ fun SpeedScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit, top: andr
                         "Debug builds always run uncompiled; Android does not allow it for them.",
                         style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant,
                     )
-                    if (batchTotal > 0) {
-                        Text("Compiling ${batchDone + 1} of $batchTotal", style = MaterialTheme.typography.titleSmall)
-                        androidx.compose.material3.LinearWavyProgressIndicator(progress = { batchDone.toFloat() / batchTotal }, modifier = Modifier.fillMaxWidth())
-                    }
-                    if (slowApps.isNotEmpty()) FilledTonalButton(
-                        onClick = {
-                            scope.launch {
-                                val queue = slowApps.toList()
-                                batchTotal = queue.size
-                                var ok = 0
-                                queue.forEachIndexed { i, pkg ->
-                                    batchDone = i
-                                    compiling.add(pkg)
-                                    if (runCatching { hone.compile(pkg).ok }.getOrDefault(false)) ok++
-                                    compiling.remove(pkg)
-                                }
-                                batchTotal = 0
-                                batchDone = 0
-                                say("Compiled $ok of ${queue.size} apps")
-                            }
-                        },
-                        enabled = compiling.isEmpty(), shapes = ButtonDefaults.shapes(), modifier = Modifier.align(Alignment.End),
-                    ) { Text("Compile all ${slowApps.size}") }
                 }
             }
             itemsIndexed(slowApps + mine.filter { it !in slowApps }, key = { _, p -> p }) { i, pkg ->
@@ -272,6 +247,7 @@ fun SpeedScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit, top: andr
                                         say(
                                             when {
                                                 r?.ok == true -> "${hone.label(pkg)} compiled for speed"
+                                                r?.why == "space" -> "Not compiled: storage is under 15% free"
                                                 r != null -> "${hone.label(pkg)} stayed ${r.status.ifEmpty { "basic" }}"
                                                 else -> "Could not compile ${hone.label(pkg)}"
                                             },

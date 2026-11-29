@@ -69,8 +69,9 @@ import kotlin.coroutines.resume
 @Serializable data class Freed(val freed: Long = 0, val free: Long = 0, val available: Long = 0, val apps: Int = 0)
 @Serializable data class Pkg(val pkg: String, val tag: String, val note: String, val state: String)
 @Serializable data class Pkgs(val packages: List<Pkg> = emptyList())
-@Serializable data class Changed(val ok: Boolean = false, val output: String = "", val status: String = "", val why: String = "", val detail: String = "")
+@Serializable data class Changed(val ok: Boolean = false, val output: String = "", val status: String = "", val why: String = "", val detail: String = "", val bytes: Long = 0)
 @Serializable data class Compiled(val results: List<Changed> = emptyList())
+@Serializable data class CompilePlan(val full: List<String> = emptyList(), val demote: List<String> = emptyList(), val used: Long = 0)
 @Serializable data class CacheResult(val cleared: Int = 0, val failed: Int = 0, val stuck: Boolean = false, val error: String? = null, val unsupported: Boolean = false)
 @Serializable data class DrainApp(val pkg: String, val mah: Double = 0.0, val pct: Double = 0.0, val awakeMs: Long = 0, val wakeups: Long = 0)
 @Serializable data class Drain(val apps: List<DrainApp> = emptyList(), val totalMah: Double = 0.0, val measured: Boolean = false)
@@ -693,10 +694,17 @@ class Hone(private val context: Context) {
         pm.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     }.getOrDefault(false)
 
-    /** Full compile of one app; on success the counts and list update at once, without a 15-second rescan. */
-    suspend fun compile(pkg: String): Changed {
-        val r = call<Compiled>("compile", "speed", pkg).results.firstOrNull() ?: Changed(false, "no answer")
-        if (!r.ok) rememberCantCompile(pkg, r.why, r.detail)
+    /** Under 15% free, the point where Android itself starts to slow down; full compiles stop there. */
+    fun lowSpace(): Boolean = disk().let { it.free < it.total * 15 / 100 }
+
+    /**
+     * Compile of one app: `speed` compiles all of it, `speed-profile` hands it back to Android's normal compile.
+     * On success the counts and list update at once, without a 15-second rescan.
+     */
+    suspend fun compile(pkg: String, mode: String = "speed"): Changed {
+        if (mode == "speed" && lowSpace()) return Changed(false, why = "space")
+        val r = call<Compiled>("compile", mode, pkg).results.firstOrNull() ?: Changed(false, "no answer")
+        if (!r.ok && mode == "speed") rememberCantCompile(pkg, r.why, r.detail)
         val d = dexopt
         if (r.ok && d != null) {
             val old = d.status[pkg]
@@ -722,35 +730,74 @@ class Hone(private val context: Context) {
     /** Basic apps a full compile can still help: not debug builds, not already known to fail. */
     fun compilable(): List<String> = dexopt?.slow.orEmpty().filter { it !in failedCompile && !isDebuggable(it) }
 
+    /** Apps used most in the last two weeks, most used first; empty without usage access. */
+    private fun mostUsed(): List<String> {
+        if (!usageAllowed()) return emptyList()
+        val now = System.currentTimeMillis()
+        return context.getSystemService(android.app.usage.UsageStatsManager::class.java)
+            .queryAndAggregateUsageStats(now - 14L * 86_400_000, now).values
+            .filter { it.totalTimeInForeground > 60_000 && it.packageName != context.packageName }
+            .sortedByDescending { it.totalTimeInForeground }
+            .map { it.packageName }
+            .filter { it !in failedCompile && !isDebuggable(it) }
+            .take(40)
+    }
+
     /**
-     * Fully compiles every remaining basic app, one at a time, so the count really moves. Android's own
-     * optimiser only refreshes apps that already have usage data and leaves the rest basic.
+     * Full compile for the apps used most, up to [FULL_BUDGET] of compiled code; every other fully compiled app
+     * goes back to Android's normal compile, which covers only the code that gets used and stays small. Stops
+     * compiling when storage gets low or [until] passes. Returns how many were compiled and handed back.
      */
+    suspend fun rebalance(until: Long = Long.MAX_VALUE, planned: (Int) -> Unit = {}, step: (String) -> Unit = {}): Pair<Int, Int> {
+        val favs = mostUsed()
+        if (favs.isEmpty()) return 0 to 0
+        val plan = call<CompilePlan>("compile-plan", FULL_BUDGET.toString(), context.packageName, *favs.toTypedArray())
+        planned(plan.demote.size + plan.full.size)
+        var handedBack = 0
+        for (pkg in plan.demote) {
+            if (System.currentTimeMillis() > until) break
+            step(pkg)
+            if (runCatching { compile(pkg, "speed-profile") }.getOrNull()?.output?.contains("Success") == true) handedBack++
+        }
+        var used = plan.used
+        var compiled = 0
+        for (pkg in plan.full) {
+            if (used >= FULL_BUDGET || lowSpace() || System.currentTimeMillis() > until) break
+            step(pkg)
+            val r = runCatching { compile(pkg) }.getOrNull() ?: continue
+            used += r.bytes
+            if (r.ok) compiled++
+        }
+        refreshDexopt()
+        return compiled to handedBack
+    }
+
+    /** The Speed tab's and Quick Settings tile's run: [rebalance], kept here so it survives switching tabs. */
     fun optimizeAll() {
         if (optimizing) return
-        val queue = compilable()
-        if (queue.isEmpty()) {
-            lastRun = "Nothing left that can be compiled"
+        if (!usageAllowed()) {
+            lastRun = "Needs usage access to know which apps you use most"
             return
         }
         optimizing = true
-        batchTotal = queue.size
+        batchTotal = 0
         batchDone = 0
         processedRun.clear()
         runStartFast = fastCount(dexopt)
         val started = System.currentTimeMillis()
         batchJob = scope.launch {
+            var result = 0 to 0
             try {
-                for (pkg in queue) {
+                result = rebalance(planned = { batchTotal = it }) { pkg ->
                     compilingNow = pkg
-                    runCatching { compile(pkg) }
                     processedRun.add(pkg)
                     batchDone++
                 }
             } finally {
                 compilingNow = null
                 val mins = ((System.currentTimeMillis() - started) / 60_000).coerceAtLeast(1)
-                lastRun = "Last run took $mins min: ${processedRun.size} apps processed, ${(fastCount(dexopt) - runStartFast).coerceAtLeast(0)} newly compiled"
+                lastRun = "Last run took $mins min: ${result.first} most-used apps fully compiled, ${result.second} handed back to Android" +
+                    if (lowSpace()) ". Stopped: storage under 15% free" else ""
                 batchTotal = 0
                 optimizing = false
             }
@@ -762,6 +809,9 @@ class Hone(private val context: Context) {
     }
 
     companion object {
+        /** Compiled code allowed for fully compiled apps; the most used fill it first. */
+        const val FULL_BUDGET = 2L * 1024 * 1024 * 1024
+
         @Volatile private var instance: Hone? = null
 
         fun get(context: Context): Hone =

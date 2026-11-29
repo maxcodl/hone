@@ -39,6 +39,7 @@ fn main() {
         "optimize" => optimize(),
         "optimize-cancel" => output(run("cmd", &["package", "bg-dexopt-job", "--cancel"])),
         "compile" => compile(rest),
+        "compile-plan" => compile_plan(rest),
         // Internal storage also checks for leftovers of removed apps, which needs the package list.
         "scan" => match arg(rest, 0) {
             "" | files::ROOT => files::scan(files::ROOT, &list(&["-u"])),
@@ -398,8 +399,12 @@ fn health() -> Value {
 
 /// Per package, the compile state of its base APK.
 fn dexopt_scan() -> BTreeMap<String, String> {
-    let text = run("cmd", &["package", "art", "dump"]);
-    let mut out = BTreeMap::new();
+    parse_art_dump(&run("cmd", &["package", "art", "dump"])).into_iter().map(|(p, (s, _))| (p, s)).collect()
+}
+
+/// Each package's compile status and where its compiled code lives (the `.odex` path, if any), from `art dump`.
+fn parse_art_dump(text: &str) -> BTreeMap<String, (String, String)> {
+    let mut out: BTreeMap<String, (String, String)> = BTreeMap::new();
     let mut current: Option<String> = None;
     for l in text.lines() {
         let t = l.trim();
@@ -407,12 +412,74 @@ fn dexopt_scan() -> BTreeMap<String, String> {
             current = Some(t[1..t.len() - 1].to_string());
             continue;
         }
-        if let (Some(pkg), Some(i)) = (&current, t.find("[status=")) {
-            out.insert(pkg.clone(), t[i + 8..].split(']').next().unwrap_or("").to_string());
-            current = None;
+        let Some(pkg) = &current else { continue };
+        if let Some(i) = t.find("[status=") {
+            // First (primary) ABI only; later lines for the same package are other ABIs or split APKs.
+            out.entry(pkg.clone()).or_insert_with(|| (t[i + 8..].split(']').next().unwrap_or("").to_string(), String::new()));
+        } else if let Some(loc) = t.strip_prefix("[location is ").and_then(|r| r.strip_suffix(']')) {
+            if let Some(e) = out.get_mut(pkg) {
+                if e.1.is_empty() && loc.ends_with(".odex") {
+                    e.1 = loc.to_string();
+                }
+            }
         }
     }
     out
+}
+
+/// Bytes of compiled code next to an `.odex` path: the odex itself plus its vdex and art files.
+fn oat_bytes(odex: &str) -> u64 {
+    let Some(stem) = odex.strip_suffix(".odex") else { return 0 };
+    ["odex", "vdex", "art"].iter().map(|x| fs::metadata(format!("{stem}.{x}")).map_or(0, |m| m.len())).sum()
+}
+
+/// Which apps to fully compile and which to hand back to Android's normal compile.
+///
+/// `favs` are the most-used apps, most used first. Walking them in order, apps already fully compiled
+/// count against `budget`; the ones not yet compiled are queued while there is budget left (the app
+/// stops once real sizes use it up). Every other fully compiled app, apart from `keep`, goes back to
+/// Android's profile-guided compile, which only covers the code that is actually used.
+fn plan(scan: &BTreeMap<String, (String, u64)>, favs: &[String], budget: u64, keep: &[&str]) -> (Vec<String>, Vec<String>, u64) {
+    let full_status = |s: &str| matches!(s, "speed" | "everything");
+    let mut used = 0;
+    let mut chosen = HashSet::new();
+    let mut full = Vec::new();
+    for p in favs {
+        let Some((status, bytes)) = scan.get(p) else { continue };
+        if full_status(status) {
+            if used + bytes > budget {
+                continue;
+            }
+            used += bytes;
+        } else if used >= budget {
+            continue;
+        } else {
+            full.push(p.clone());
+        }
+        chosen.insert(p.as_str());
+    }
+    let demote = scan
+        .iter()
+        .filter(|(p, (s, _))| full_status(s) && !chosen.contains(p.as_str()) && !keep.contains(&p.as_str()))
+        .map(|(p, _)| p.clone())
+        .collect();
+    (full, demote, used)
+}
+
+/// `compile-plan <budget bytes> <keep> <most used apps…>`: see [`plan`].
+fn compile_plan(rest: &[String]) -> Value {
+    let budget: u64 = arg(rest, 0).parse().unwrap_or(0);
+    let keep = arg(rest, 1);
+    let favs = rest.get(2..).unwrap_or(&[]);
+    let scan: BTreeMap<String, (String, u64)> = parse_art_dump(&run("cmd", &["package", "art", "dump"]))
+        .into_iter()
+        .map(|(p, (s, odex))| {
+            let b = if matches!(s.as_str(), "speed" | "everything") { oat_bytes(&odex) } else { 0 };
+            (p, (s, b))
+        })
+        .collect();
+    let (full, demote, used) = plan(&scan, favs, budget, &[keep]);
+    json!({ "full": full, "demote": demote, "used": used })
 }
 
 /// Whether Android's optimisation job started from a shell is still running.
@@ -485,7 +552,8 @@ fn compile(rest: &[String]) -> Value {
             } else {
                 String::new()
             };
-            json!({ "pkg": p, "ok": out.contains("Success") && fast, "status": status, "why": why, "detail": detail, "output": out })
+            let bytes = parse_art_dump(&dump).get(p.as_str()).map_or(0, |(_, odex)| oat_bytes(odex));
+            json!({ "pkg": p, "ok": out.contains("Success") && fast, "status": status, "why": why, "detail": detail, "bytes": bytes, "output": out })
         })
         .collect();
     json!({ "results": results })
@@ -651,6 +719,42 @@ fn change(rest: &[String], remove: bool) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reads_status_and_odex_from_art_dump() {
+        let dump = "[com.a]\n  path: /data/app/~~x==/com.a-y==/base.apk\n    arm64: [status=speed] [reason=cmdline] [primary-abi]\n      [location is /data/app/~~x==/com.a-y==/oat/arm64/base.odex]\n      [image location is /data/app/~~x==/com.a-y==/oat/arm64/base.art (required)]\n    arm: [status=verify] [reason=vdex]\n      [location is /data/app/~~x==/com.a-y==/oat/arm/base.odex]\n[com.b]\n  path: /data/app/b/base.apk\n    arm64: [status=run-from-apk] [reason=unknown]\n";
+        let m = super::parse_art_dump(dump);
+        assert_eq!(m["com.a"], ("speed".to_string(), "/data/app/~~x==/com.a-y==/oat/arm64/base.odex".to_string()));
+        assert_eq!(m["com.b"], ("run-from-apk".to_string(), String::new()));
+    }
+
+    #[test]
+    fn plan_fills_budget_with_most_used_and_hands_back_the_rest() {
+        let s = |st: &str, b: u64| (st.to_string(), b);
+        let scan: std::collections::BTreeMap<String, (String, u64)> = [
+            ("fav1", s("speed", 300)),
+            ("fav2", s("verify", 0)),
+            ("fav3", s("speed", 900)),
+            ("fav4", s("speed-profile", 0)),
+            ("old", s("speed", 500)),
+            ("hone", s("speed", 50)),
+            ("profiled", s("speed-profile", 0)),
+        ]
+        .into_iter()
+        .map(|(p, v)| (p.to_string(), v))
+        .collect();
+        let favs: Vec<String> = ["fav1", "fav2", "gone", "fav3", "fav4"].iter().map(|p| p.to_string()).collect();
+        let (full, demote, used) = super::plan(&scan, &favs, 1000, &["hone"]);
+        // fav3 is already full but would push the total past the budget, so it goes back too.
+        assert_eq!(used, 300);
+        assert_eq!(full, vec!["fav2", "fav4"]);
+        assert_eq!(demote, vec!["fav3", "old"]);
+        // No budget: nothing new is compiled and every full compile but the kept one goes back.
+        let (full, demote, used) = super::plan(&scan, &favs, 0, &["hone"]);
+        assert!(full.is_empty());
+        assert_eq!(used, 0);
+        assert_eq!(demote, vec!["fav1", "fav3", "old"]);
+    }
+
     #[test]
     fn safe_list_blocks_core_parts() {
         for core in ["android", "com.android.systemui", "com.google.android.gms", "com.android.phone", "com.nothing.launcher"] {

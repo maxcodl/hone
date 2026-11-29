@@ -21,7 +21,7 @@ import java.util.Calendar
 
 /**
  * Overnight upkeep while the phone charges and sits idle: deletes trash older than 30 days (when
- * auto-empty is on) and, with Shizuku, runs storage upkeep and compiles apps still basic. Leaves a
+ * auto-empty is on) and, with Shizuku, runs storage upkeep and keeps full compiles to the most-used apps (see [Hone.rebalance]). Leaves a
  * silent summary for the morning.
  */
 class NightJob : JobService() {
@@ -38,14 +38,10 @@ class NightJob : JobService() {
             repeat(20) { if (!hone.full) delay(500) }
             if (hone.full) {
                 if (runCatching { hone.raw("maintenance") }.isSuccess) done += "ran storage upkeep"
-                hone.refreshDexopt().join()
-                val started = System.currentTimeMillis()
-                var compiled = 0
-                for (pkg in hone.compilable()) {
-                    if (System.currentTimeMillis() - started > 7 * 60_000) break // jobs get about ten minutes
-                    if (runCatching { hone.compile(pkg).ok }.getOrDefault(false)) compiled++
-                }
-                if (compiled > 0) done += "compiled $compiled apps for speed"
+                // Jobs get about ten minutes; the same budget and low-space stop as the Speed tab's run.
+                val (compiled, handedBack) = runCatching { hone.rebalance(until = System.currentTimeMillis() + 7 * 60_000) }.getOrDefault(0 to 0)
+                if (compiled > 0) done += "fully compiled $compiled of your most-used apps"
+                if (handedBack > 0) done += "handed $handedBack apps back to Android's normal compile"
             }
             val text = if (done.isEmpty()) "Nothing needed doing." else done.joinToString(", ").replaceFirstChar { it.uppercase() } + "."
             NightPrefs.setLast(applicationContext, text)

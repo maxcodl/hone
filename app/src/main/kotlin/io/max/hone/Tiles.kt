@@ -37,7 +37,7 @@ class FreeMemoryTile : TileService() {
     }
 }
 
-/** Quick Settings: compile every app still basic, the same run as the Speed tab's button. */
+/** Quick Settings: the Speed tab's Optimise apps run (most-used apps fully compiled, the rest handed back). */
 class OptimiseTile : TileService() {
     override fun onStartListening() {
         val hone = Hone.get(applicationContext)
