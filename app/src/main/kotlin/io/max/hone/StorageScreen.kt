@@ -104,6 +104,9 @@ fun StorageScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit) {
         busy = key
         val before = hone.disk().free
         val r = runCatching { hone.clearCache(targets.map { it.pkg }) }
+        // Some builds (Nothing OS on Android 16) never answer the per-app call; Android's own
+        // drop-every-cache call still works there, so fall back to it.
+        val deep = r.getOrNull()?.stuck == true && runCatching { hone.call<Freed>("trim-caches") }.isSuccess
         reload()
         val freed = (disk.free - before).coerceAtLeast(0)
         busy = null
@@ -111,6 +114,7 @@ fun StorageScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit) {
             finish(
                 when {
                     it.error != null -> "Could not clear: ${it.error}"
+                    deep -> "This phone does not clear one app at a time, so every app's cache was cleared instead. ${bytes(freed)} back"
                     it.stuck -> "Android's cache service stopped answering after ${it.cleared} apps. Restart the phone and try again."
                     else -> "Cleared ${it.cleared} apps, ${bytes(freed)} back"
                 },

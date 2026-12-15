@@ -110,6 +110,29 @@ fn run(prog: &str, args: &[&str]) -> String {
     }
 }
 
+/// Like [run], but gives up after `limit` and kills the command. `None` means it did not answer in time.
+fn run_limited(prog: &str, args: &[&str], limit: Duration) -> Option<String> {
+    use std::process::Stdio;
+    let mut child = match Command::new(prog).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn() {
+        Ok(c) => c,
+        Err(e) => return Some(format!("{prog}: {e}")),
+    };
+    let start = std::time::Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if start.elapsed() < limit => thread::sleep(Duration::from_millis(100)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+    let o = child.wait_with_output().ok()?;
+    Some(format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr)).trim().to_string())
+}
+
 fn read_json(path: &str) -> Value {
     fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(json!({}))
 }
@@ -607,10 +630,18 @@ fn trim_caches() -> Value {
 
 /// Clears each app's cache with `pm clear --cache-only` (Android 14 and newer). On older builds the
 /// first answer is a usage error, and the app falls back to the package manager call.
+/// Android's cache service can stop answering until a restart; then every later call waits behind the
+/// stuck one, so each app gets a time limit and the first one that runs out ends the run as `stuck`.
 fn clear_cache(pkgs: &[String]) -> Value {
+    clear_cache_with(pkgs, |p| run_limited("cmd", &["package", "clear", "--cache-only", p], Duration::from_secs(15)))
+}
+
+fn clear_cache_with(pkgs: &[String], mut clear: impl FnMut(&str) -> Option<String>) -> Value {
     let (mut cleared, mut failed) = (0, 0);
     for p in pkgs.iter().filter(|p| p.as_str() != system::HONE) {
-        let out = run("cmd", &["package", "clear", "--cache-only", p]);
+        let Some(out) = clear(p) else {
+            return json!({ "cleared": cleared, "failed": failed, "stuck": true });
+        };
         if out.contains("Success") {
             cleared += 1;
         } else if cleared == 0 && failed == 0 && unsupported_option(&out) {
@@ -767,6 +798,28 @@ mod tests {
     fn spots_a_build_without_cache_only() {
         assert!(super::unsupported_option("Error: Unknown option: --cache-only"));
         assert!(!super::unsupported_option("Failed"));
+    }
+
+    #[test]
+    fn stops_clearing_cache_when_android_stops_answering() {
+        let pkgs: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let mut asked = 0;
+        let r = super::clear_cache_with(&pkgs, |p| {
+            asked += 1;
+            (p == "a").then(|| "Success".to_string())
+        });
+        assert_eq!(r["stuck"], true);
+        assert_eq!(r["cleared"], 1);
+        assert_eq!(asked, 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gives_up_on_a_command_that_hangs() {
+        let t = std::time::Instant::now();
+        assert_eq!(super::run_limited("sleep", &["5"], std::time::Duration::from_millis(200)), None);
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(super::run_limited("echo", &["hi"], std::time::Duration::from_secs(2)).as_deref(), Some("hi"));
     }
 
     #[test]
