@@ -49,8 +49,8 @@ State on 29 Nov 2026.
 ## Compile budget (29 Nov)
 
 - Overnight upkeep used to fully compile (`-m speed`) every basic app; on 29 Nov it wrote about 15 GB of compiled code and filled the phone. Recovered by recompiling those apps with `speed-profile`.
-- Now Optimise apps, the Quick Settings tile and overnight upkeep share `Hone.rebalance`: the engine's `compile-plan <budget> <keep> <most used…>` (tested `plan`) picks the most-used apps from two weeks of usage stats until their compiled code reaches 2 GB (`Hone.FULL_BUDGET`), and hands every other fully compiled app back to `speed-profile`. `compile` returns `bytes` of odex + vdex + art.
-- No full compile while storage is under 15% free (`Hone.lowSpace`), including single-app compiles from the list. The list's "Compile all" button is gone. Needs usage access; without it the run asks for it.
+- Now Optimise apps, the Quick Settings tile and overnight upkeep share `Hone.rebalance`: the engine's `compile-plan <budget> <keep> <most used…>` (tested `plan`) picks the most-used apps from two weeks of usage stats until their compiled code reaches `Hone.budget()` (1 GB at most, `FULL_BUDGET`, and a fifth of the free space above 5 GB), and hands every other fully compiled app back to `speed-profile`. `compile` returns `bytes` of odex + vdex + art.
+- No full compile while under 5 GB is free (`Hone.MIN_FREE`, `lowSpace`; it was 15%, which on a 113 GB phone blocked everything at 10 GB free), including single-app compiles from the list. Handing back still runs then (budget 0 hands back every fully compiled app but Hone), and the dialog says so ("Free up space?"); with nothing to hand back it says how much to free instead. The list's "Compile all" button is gone. Needs usage access; without it the run asks for it.
 
 ## Known gaps
 

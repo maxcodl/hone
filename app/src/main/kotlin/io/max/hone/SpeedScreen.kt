@@ -70,12 +70,25 @@ fun SpeedScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit, top: andr
             "Hone fully compiles only the apps you use most, so it needs Android's usage records to know which ones.",
             "Open settings",
             onConfirm = { hone.openUsageAccess() }, onDismiss = { askOptimize = false },
+        ) else if (hone.lowSpace() && hone.fullyCompiled() == 0) Confirm(
+            "Not enough room",
+            "Full compiles need ${bytes(Hone.MIN_FREE)} free and the phone has ${bytes(hone.disk().free)}. " +
+                "Free up ${bytes(Hone.MIN_FREE - hone.disk().free)} first, for example in the Storage tab.",
+            "OK",
+            onConfirm = { askOptimize = false }, onDismiss = { askOptimize = false },
+        ) else if (hone.lowSpace()) Confirm(
+            "Free up space?",
+            "Storage is low (${bytes(hone.disk().free)} free; full compiles need ${bytes(Hone.MIN_FREE)}). " +
+                "Hone will hand the ${hone.fullyCompiled()} fully compiled apps back to Android's normal compile, " +
+                "which covers only the parts you use and frees their space. Nothing new is compiled.",
+            "Free space",
+            onConfirm = { hone.optimizeAll() }, onDismiss = { askOptimize = false },
         ) else Confirm(
             "Optimise apps?",
             "Fully compiles the apps you use most, which makes them open faster but takes tens of MB each, up to " +
-                "${bytes(Hone.FULL_BUDGET)} in all. Other apps that were fully compiled go back to Android's normal compile, " +
-                "which covers only the parts you use and frees their space. Stops when storage is under 15% free " +
-                "(${bytes(hone.disk().free)} free now). You can stop it whenever you like.",
+                "${bytes(hone.budget())} in all now (less when storage is fuller). Other apps that were fully compiled go back " +
+                "to Android's normal compile, which covers only the parts you use and frees their space. Leaves at least " +
+                "${bytes(Hone.MIN_FREE)} free (${bytes(hone.disk().free)} free now). You can stop it whenever you like.",
             "Optimise",
             onConfirm = { hone.optimizeAll() }, onDismiss = { askOptimize = false },
         )
@@ -247,7 +260,7 @@ fun SpeedScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit, top: andr
                                         say(
                                             when {
                                                 r?.ok == true -> "${hone.label(pkg)} compiled for speed"
-                                                r?.why == "space" -> "Not compiled: storage is under 15% free"
+                                                r?.why == "space" -> "Not compiled: under ${bytes(Hone.MIN_FREE)} free"
                                                 r != null -> "${hone.label(pkg)} stayed ${r.status.ifEmpty { "basic" }}"
                                                 else -> "Could not compile ${hone.label(pkg)}"
                                             },

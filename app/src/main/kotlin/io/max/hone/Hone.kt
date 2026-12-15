@@ -149,7 +149,10 @@ class Hone(private val context: Context) {
     /** Shell access through Shizuku is ready. */
     val full get() = access == Access.Ready
 
-    private val binderListener = Shizuku.OnBinderReceivedListener { access = readAccess() }
+    private val binderListener = Shizuku.OnBinderReceivedListener {
+        access = readAccess()
+        if (full) scope.launch { removeAgain() }
+    }
     private val deadListener = Shizuku.OnBinderDeadListener { service = null; access = readAccess() }
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, _ -> access = readAccess() }
 
@@ -411,6 +414,34 @@ class Hone(private val context: Context) {
     }
 
     /** The removable preinstalled apps with their state on this phone. */
+    /** Packages the user removed from the debloat list, so they can be removed again if the phone puts them back. */
+    private val removedPrefs = context.getSharedPreferences("debloat", Context.MODE_PRIVATE)
+
+    /** Removes or restores a listed package and remembers the choice. */
+    suspend fun setRemoved(pkg: String, remove: Boolean): Changed {
+        val r = call<Changed>(if (remove) "remove" else "restore", pkg)
+        if (r.ok) {
+            val set = removedPrefs.getStringSet("removed", emptySet()).orEmpty().toMutableSet()
+            if (remove) set += pkg else set -= pkg
+            removedPrefs.edit().putStringSet("removed", set).apply()
+        }
+        return r
+    }
+
+    /**
+     * Some phones (Nothing OS) put a few removed preinstalled apps back, and switch disabled ones back on,
+     * at every start. Each time the shell comes up, anything the user removed that is back gets removed again.
+     */
+    private suspend fun removeAgain() {
+        val removed = removedPrefs.getStringSet("removed", emptySet()).orEmpty()
+        if (removed.isEmpty()) return
+        val pkgs = runCatching { call<Pkgs>("packages").packages }.getOrNull() ?: return
+        for (p in pkgs) if (p.pkg in removed && p.state != "removed") {
+            val r = runCatching { call<Changed>("remove", p.pkg) }.getOrNull()
+            Log.i(TAG, "removed again ${p.pkg}: ${r?.ok}")
+        }
+    }
+
     suspend fun debloatList(): List<Pkg> {
         if (full) return call<Pkgs>("packages").packages
         val tags = call<Pkgs>("tags").packages
@@ -694,8 +725,14 @@ class Hone(private val context: Context) {
         pm.getApplicationInfo(pkg, 0).flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
     }.getOrDefault(false)
 
-    /** Under 15% free, the point where Android itself starts to slow down; full compiles stop there. */
-    fun lowSpace(): Boolean = disk().let { it.free < it.total * 15 / 100 }
+    /** Under [MIN_FREE] free, full compiles stop. Handing apps back still runs, since it frees space. */
+    fun lowSpace(): Boolean = disk().free < MIN_FREE
+
+    /** Compiled code allowed for fully compiled apps now: [FULL_BUDGET] at most, and a fifth of the space above [MIN_FREE]. */
+    fun budget(): Long = minOf(FULL_BUDGET, ((disk().free - MIN_FREE) / 5).coerceAtLeast(0))
+
+    /** Fully compiled apps right now; handing them back is what an Optimise run can still do on a full phone. */
+    fun fullyCompiled(): Int = dexopt?.status.orEmpty().count { (p, s) -> p != context.packageName && s in setOf("speed", "everything") }
 
     /**
      * Compile of one app: `speed` compiles all of it, `speed-profile` hands it back to Android's normal compile.
@@ -744,14 +781,16 @@ class Hone(private val context: Context) {
     }
 
     /**
-     * Full compile for the apps used most, up to [FULL_BUDGET] of compiled code; every other fully compiled app
+     * Full compile for the apps used most, up to [budget] of compiled code; every other fully compiled app
      * goes back to Android's normal compile, which covers only the code that gets used and stays small. Stops
      * compiling when storage gets low or [until] passes. Returns how many were compiled and handed back.
      */
     suspend fun rebalance(until: Long = Long.MAX_VALUE, planned: (Int) -> Unit = {}, step: (String) -> Unit = {}): Pair<Int, Int> {
         val favs = mostUsed()
         if (favs.isEmpty()) return 0 to 0
-        val plan = call<CompilePlan>("compile-plan", FULL_BUDGET.toString(), context.packageName, *favs.toTypedArray())
+        // With no budget the plan keeps nothing fully compiled, so every such app is handed back and frees its space.
+        val budget = budget()
+        val plan = call<CompilePlan>("compile-plan", budget.toString(), context.packageName, *favs.toTypedArray())
         planned(plan.demote.size + plan.full.size)
         var handedBack = 0
         for (pkg in plan.demote) {
@@ -762,7 +801,7 @@ class Hone(private val context: Context) {
         var used = plan.used
         var compiled = 0
         for (pkg in plan.full) {
-            if (used >= FULL_BUDGET || lowSpace() || System.currentTimeMillis() > until) break
+            if (used >= budget || lowSpace() || System.currentTimeMillis() > until) break
             step(pkg)
             val r = runCatching { compile(pkg) }.getOrNull() ?: continue
             used += r.bytes
@@ -797,7 +836,7 @@ class Hone(private val context: Context) {
                 compilingNow = null
                 val mins = ((System.currentTimeMillis() - started) / 60_000).coerceAtLeast(1)
                 lastRun = "Last run took $mins min: ${result.first} most-used apps fully compiled, ${result.second} handed back to Android" +
-                    if (lowSpace()) ". Stopped: storage under 15% free" else ""
+                    if (lowSpace()) ". No full compiles: under ${bytes(MIN_FREE)} free" else ""
                 batchTotal = 0
                 optimizing = false
             }
@@ -809,8 +848,11 @@ class Hone(private val context: Context) {
     }
 
     companion object {
-        /** Compiled code allowed for fully compiled apps; the most used fill it first. */
-        const val FULL_BUDGET = 2L * 1024 * 1024 * 1024
+        /** Most compiled code allowed for fully compiled apps; the most used fill it first. See [budget]. */
+        const val FULL_BUDGET = 1L * 1024 * 1024 * 1024
+
+        /** Free space full compiles leave alone, whatever the phone's size. */
+        const val MIN_FREE = 5L * 1024 * 1024 * 1024
 
         @Volatile private var instance: Hone? = null
 

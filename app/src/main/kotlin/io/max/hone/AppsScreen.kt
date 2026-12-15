@@ -92,7 +92,7 @@ fun AppsScreen(hone: Hone, pad: PaddingValues, say: (String) -> Unit, top: andro
 
     fun change(p: Pkg, remove: Boolean) = scope.launch {
         working = p.pkg
-        val r = runCatching { hone.call<Changed>(if (remove) "remove" else "restore", p.pkg) }
+        val r = runCatching { hone.setRemoved(p.pkg, remove) }
         reload()
         working = null
         val name = hone.label(p.pkg)
